@@ -1,2 +1,8 @@
 /postgres-keycloak-data
 2024__yandex-architecture-sso.code-workspace
+.cursor/
+.vscode/
+.DS_Store
+# Local environment files (do not commit secrets)
+.env
+.env.*

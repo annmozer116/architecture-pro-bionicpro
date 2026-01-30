@@ -1,26 +1,47 @@
-version: '3.8'
-
 services:
+  # ========== OpenLDAP ==========
+  openldap:
+    build:
+      context: ./ldap
+      dockerfile: Dockerfile
+    image: bionicpro-openldap:local
+    container_name: openldap
+    environment:
+      LDAP_ORGANISATION: "BionicPRO"
+      LDAP_DOMAIN: "example.com"
+      LDAP_BASE_DN: "dc=example,dc=com"
+      LDAP_ADMIN_PASSWORD: "${LDAP_ADMIN_PASSWORD:-admin}"
+      LDAP_READONLY_USER: "false"
+      LDAP_TLS: "false"
+    ports:
+      - "389:389"
+    networks:
+      - app-network
+
   keycloak_db:
+    container_name: keycloak_db
     image: postgres:14
     environment:
       POSTGRES_DB: keycloak_db
-      POSTGRES_USER: keycloak_user
-      POSTGRES_PASSWORD: keycloak_password
+      POSTGRES_USER: ${KC_DB_USERNAME}
+      POSTGRES_PASSWORD: ${KC_DB_PASSWORD}
     volumes:
       - ./postgres-keycloak-data:/var/lib/postgresql/data
     ports:
       - "5433:5432"
+    networks:
+      - app-network
   keycloak:
     image: quay.io/keycloak/keycloak:21.1
+    container_name: keycloak
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://keycloak_db:5432/keycloak_db
-      KC_DB_USERNAME: keycloak_user
-      KC_DB_PASSWORD: keycloak_password
-    command: 
+      KC_DB_USERNAME: ${KC_DB_USERNAME}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD}
+    command:
       - start-dev
       - --import-realm
     volumes:
@@ -29,14 +50,167 @@ services:
       - "8080:8080"
     depends_on:
       - keycloak_db
+      - openldap
+    networks:
+      - app-network
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
       - "3000:3000"
+    networks:
+      - app-network
     environment:
-      REACT_APP_API_URL: http://localhost:8000
+      REACT_APP_API_URL: http://localhost:3000
+      REACT_APP_AUTH_API_URL: http://localhost:3000/api/auth
       REACT_APP_KEYCLOAK_URL: http://localhost:8080
       REACT_APP_KEYCLOAK_REALM: reports-realm
-      REACT_APP_KEYCLOAK_CLIENT_ID: reports-frontend
+      REACT_APP_KEYCLOAK_CLIENT_ID: reports-frontend-pkce
+
+  postgres-main:
+    image: postgres:14-alpine
+    container_name: postgres_main
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ./postgres-main/data:/var/lib/postgresql/data
+      - ./postgres-main/init-scripts:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+    ports:
+      - "8082:80"
+    volumes:
+      - ./pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      - postgres-main
+    networks:
+      - app-network
+
+  # ClickHouse сервис
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.3-alpine
+    container_name: clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"  # HTTP интерфейс (для запросов и web UI)
+      - "9000:9000"  # Native протокол (для клиентов)
+    environment:
+      CLICKHOUSE_DB: analytics
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}  # из .env файла
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}  # из .env файла
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      # - ./clickhouse/config.xml:/etc/clickhouse-server/config.d/custom.xml
+      # - ./clickhouse/users.xml:/etc/clickhouse-server/users.d/custom-users.xml
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  # ClickHouse UI (опционально, для удобства)
+  clickhouse-ui:
+    image: spoonest/clickhouse-tabix-web-client
+    container_name: clickhouse-ui
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    environment:
+      CH_HOST: clickhouse
+      CH_PORT: 8123
+      CH_USER: admin
+      CH_PASSWORD: admin
+    depends_on:
+      - clickhouse
+    networks:
+      - app-network
+  
+  # ========== AUTH SERVICE ==========
+  auth-service:
+    build:
+      context: ./bionicpro-auth
+      dockerfile: Dockerfile
+    ports:
+      - "8085:8081" 
+    environment:
+      - PORT=8081
+      - KEYCLOAK_URL=http://keycloak:8080
+      - KEYCLOAK_REALM=reports-realm
+      - KEYCLOAK_CLIENT_ID=auth-client
+      - KEYCLOAK_CLIENT_SECRET=${AUTH_KEYCLOAK_CLIENT_SECRET}  # из .env файла
+      - AUTH_REDIRECT_URI=http://localhost:3000/api/auth/callback
+      
+      # Session
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}  # из .env файла
+      - SESSION_MAX_AGE=7200
+      - SESSION_COOKIE_NAME=session_id
+      - SESSION_IDLE_TIMEOUT=7200s
+    depends_on:
+      - keycloak
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8085/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ========== REPORT SERVICE ==========
+  report-service:
+    build:
+      context: ./report-service
+      dockerfile: Dockerfile
+    ports:
+      - "8086:8080"
+    environment:
+      - PORT=8080
+      - AUTH_SERVICE_URL=http://localhost:8085
+      - CLICKHOUSE_DSN=tcp://clickhouse:9000
+      - CLICKHOUSE_DATABASE=analytics
+      - CLICKHOUSE_TABLE=customer_telemetry_mart
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER}  # из .env файла
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}  # из .env файла
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      clickhouse:
+        condition: service_started
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8086/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  app-network:  
+    driver: bridge
+volumes:
+  clickhouse_data:
