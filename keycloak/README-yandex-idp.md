@@ -1,50 +1,72 @@
+# OTP
+### Настройка в Keycloak (realm-export-final.json)
+
+- **Required Action «Configure OTP»** (`CONFIGURE_TOTP`): включена, `defaultAction: true` — при первом входе (или при следующем, если ещё не настраивали) пользователь обязан пройти шаг настройки OTP.
+- **Browser flow**: в flow **browser** используется подпот с формами: **Username Password Form (REQUIRED)** → **OTP Form (REQUIRED)**. То есть после ввода логина/пароля всегда запрашивается одноразовый код.
+
+
+### Как тестировать OTP
+
+1. **Первый вход под пользователем LDAP** (например, `john.doe` / `password`):
+   - Keycloak после проверки пароля показывает экран **Configure OTP**.
+   - Установите на телефон приложение **Google Authenticator** или **FreeOTP**.
+   - Отсканируйте QR-код с экрана Keycloak (или введите секрет вручную).
+   - Введите первый 6-значный код из приложения и подтвердите.
+   - Дальше редирект на callback auth-service и выдача session_id.
+
+2. **Последующие входы**:
+   - Вводите логин и пароль.
+   - На следующем шаге Keycloak показывает форму **OTP** — введите текущий 6-значный код из того же приложения (TOTP обновляется каждые 30 секунд).
+
+Если OTP не настроен, Keycloak принудительно ведёт на Configure OTP; без ввода кода вход не завершится.
+
+# LDAP
+
+Группы и маппинг ролей:
+
+- Группа **user**: `jane.smith`
+- Группа **prothetic_user**: `john.doe`, `alex`
+
+В Keycloak realm эти группы маппятся в одноимённые realm roles (см. `keycloak/realm-export-final.json` и `ldap/README.md`).
+
+### Пользователи в realm export (Keycloak)
+
+При импорте realm из `keycloak/realm-export-final.json` (или `realm-export.json`) создаётся конфигурация LDAP-провайдера; сами пользователи подтягиваются из LDAP при синхронизации. В Keycloak Admin:
+
+1. **User federation** → **ldap** → **Sync all users** — подтянуть пользователей из LDAP.
+2. **Sync LDAP Roles to Keycloak** — подтянуть роли (группы) в realm.
+
+После синхронизации в списке пользователей появятся john.doe, jane.smith, alex с атрибутами и ролями из LDAP. Для входа испольузем **логин = uid** (например, `alex`) и пароль **password**.
+
 # Yandex ID Identity Brokering
 
 ## Overview
 
-The realm is configured for **Identity Brokering** with **Yandex ID** as an external Identity Provider. Users can sign in with Yandex; after authentication they are asked for **consent** to use their data; profile data from Yandex is requested by Keycloak and stored (in Keycloak and optionally in your application DB).
+Realm настороен для использования **Identity Brokering** с помощью **Yandex ID** в качестве внешнего Identity Provider. Пользователи могут аутентифицироваться с помощью Яндекс SSO; после аутентификации пользователь должен дать согласие на обработку данных; Keycloak умеет обращться к Яндексу за получением профиля пользвоателя и сохранять
 
-## Keycloak configuration (realm-export.json)
-
-- **identityProviders**: Yandex IdP (OIDC) with:
-  - Authorization: `https://oauth.yandex.ru/authorize`
-  - Token: `https://oauth.yandex.ru/token`
-  - User info: `https://login.yandex.ru/info`
-- **consentRequired**: `true` — user is asked for permission to use data after login.
-- **identityProviderMappers**: map Yandex profile into Keycloak user:
+## Keycloak конфигурация (realm-export-final.json)
+- В **Identity providers** добавлен провайдер с alias **yandex** (тип OpenID Connect):
+  - **Authorization URL**: `https://oauth.yandex.ru/authorize`
+  - **Token URL**: `https://oauth.yandex.ru/token`
+  - **User Info URL**: `https://login.yandex.ru/info`
+- **Identity Provider Mappers** переносят данные из Yandex в атрибуты пользователя Keycloak: `id` → `yandex_id`, `login` → username, `default_email` → email, имя/фамилия и т.д.
+- - **consentRequired**: `true` — пользователь должен дать согласие на хранение и обработку данных
+- На странице входа Keycloak отображается кнопка входа через Yandex; после авторизации в Яндексе Keycloak получает код, обменивает его на токены и запрашивает профиль по User Info URL.
+- **identityProviderMappers**: маппинг данных Яндекс профиля на Keycloak user:
   - `id` → `yandex_id`
   - `login` → username (template `${ALIAS}.${CLAIM.login}`)
   - `default_email` → `email`
   - `real_name.first_name` → `firstName`
   - `real_name.last_name` → `lastName`
 
-## Setup
+### Что нужно сделать вручную
 
-### 1. Register an app in Yandex OAuth
+1. **Зарегистрировать приложение в Yandex OAuth**: [oauth.yandex.com/client/new](https://oauth.yandex.com/client/new). Указать **Callback URI** Keycloak:  
+   `http://localhost:8080/realms/reports-realm/broker/yandex/endpoint`  
+   Включить нужные права (Yandex ID: login, email, user info).
 
-1. Go to [Yandex OAuth – Register app](https://oauth.yandex.com/client/new).
-2. Create an app (e.g. “BionicPRO Reports”).
-3. Set **Callback URI** to Keycloak broker callback, e.g.:
-   - `http://localhost:8080/realms/reports-realm/broker/yandex/endpoint`
-   - For production use your Keycloak base URL.
-4. Under **Permissions**, enable at least:
-   - **Yandex ID** → access to login, email, and user info (e.g. `login:email`, `login:info`, or the scopes your app needs).
-5. Save **Client ID** and **Client secret**.
+2. **В Keycloak Admin** в настройках IdP **yandex** прописать выданные **Client ID** и **Client secret** (в realm export секреты не подставляются из env).
 
-### 2. Configure Yandex IdP in Keycloak
-
-Because the realm JSON cannot use environment variables for secrets:
-
-1. Open Keycloak Admin: **reports-realm** → **Identity providers** → **yandex** (or add provider **OpenID Connect v1.0** with alias `yandex`).
-2. Set **Client ID** and **Client secret** from step 1.
-3. Ensure:
-   - **Authorization URL**: `https://oauth.yandex.ru/authorize`
-   - **Token URL**: `https://oauth.yandex.ru/token`
-   - **User Info URL**: `https://login.yandex.ru/info`
-   - **Default scope**: e.g. `login:email login:info` (or as required by your Yandex app).
-4. Save.
-
-If you import the realm from scratch, create the Yandex provider and paste the same URLs and credentials.
 
 ### 3. Consent
 

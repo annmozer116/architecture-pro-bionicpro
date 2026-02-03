@@ -36,6 +36,12 @@ interface ReportResponse {
     count: number;
 }
 
+// GET /api/reports/file returns { ready: true, url: "<CDN_URL>" }
+interface ReportFileResponse {
+    ready: boolean;
+    url: string;
+}
+
 // Helper to format date as YYYY-MM-DD
 function formatDate(d: Date): string {
     return d.toISOString().slice(0, 10);
@@ -54,6 +60,8 @@ const ReportPage: React.FC = () => {
     const [reportLoading, setReportLoading] = useState(false);
     const [reportError, setReportError] = useState<string | null>(null);
     const [reportData, setReportData] = useState<ReportResponse | null>(null);
+    const [fileDownloadLoading, setFileDownloadLoading] = useState(false);
+    const [fileDownloadError, setFileDownloadError] = useState<string | null>(null);
 
     const fetchReport = async () => {
         const apiUrl = API_BASE;
@@ -87,6 +95,31 @@ const ReportPage: React.FC = () => {
             setReportError(err instanceof Error ? err.message : 'An error occurred');
         } finally {
             setReportLoading(false);
+        }
+    };
+
+    // Get report file URL from API (generates and stores in S3 if needed), then open CDN URL for download
+    const downloadReportFile = async () => {
+        if (!API_BASE || !startDate || !endDate) {
+            setFileDownloadError(API_BASE ? 'Please select start and end dates' : 'API base URL is not set');
+            return;
+        }
+        try {
+            setFileDownloadLoading(true);
+            setFileDownloadError(null);
+            const url = `${API_BASE}/reports/file?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`;
+            const response = await fetch(url, { credentials: 'include' });
+            if (!response.ok) {
+                const text = await response.text();
+                throw new Error(response.status === 401 ? 'Not authenticated' : text || `Request failed: ${response.status}`);
+            }
+            const data: ReportFileResponse = await response.json();
+            if (!data.url) throw new Error('No download URL returned');
+            window.open(data.url, '_blank', 'noopener,noreferrer');
+        } catch (err) {
+            setFileDownloadError(err instanceof Error ? err.message : 'Failed to get report file');
+        } finally {
+            setFileDownloadLoading(false);
         }
     };
 
@@ -166,11 +199,24 @@ const ReportPage: React.FC = () => {
                         >
                             {reportLoading ? 'Loading...' : 'Get Report'}
                         </button>
+                        <button
+                            onClick={downloadReportFile}
+                            disabled={fileDownloadLoading || !startDate || !endDate}
+                            className={`px-5 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700 ${fileDownloadLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            title="Generate or fetch report from CDN and open for download"
+                        >
+                            {fileDownloadLoading ? 'Preparing...' : 'Download report file (CDN)'}
+                        </button>
                     </div>
 
                     {reportError && (
                         <div className="mt-4 p-3 bg-red-100 text-red-700 rounded text-sm">
                             {reportError}
+                        </div>
+                    )}
+                    {fileDownloadError && (
+                        <div className="mt-4 p-3 bg-amber-100 text-amber-800 rounded text-sm">
+                            {fileDownloadError}
                         </div>
                     )}
                 </div>

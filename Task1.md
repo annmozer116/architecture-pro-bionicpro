@@ -1,10 +1,15 @@
 # Задание 1. Повышение безопасности системы
 
-### Задача 1. Предложите архитектурное решение и доработайте диаграмму C4 для управления учётными данными пользователя. 
+### Задача 1. Предложите архитектурное решение и доработайте диаграмму C4 
+для управления учётными данными пользователя. 
 
+Микросервис аутентификации: интеграция с Keycloak, управление сессиями, поддержка LDAP, OTP и Yandex OAuth2.
 
-### Задача 2. Улучшите безопасность существующего приложения, заменив Code Grant на PKCE. 
-Для PKCE флоу была использована готовая библиотека:
+---
+### Задача 2. Улучшите безопасность существующего приложения, заменив Code 
+Grant на PKCE. 
+
+Для PKCE флоу была использована готовая библиотека на frontend:
 ```
 <ReactKeycloakProvider
       authClient={keycloak}
@@ -14,31 +19,90 @@
         checkLoginIframe: false,
       }} >
 ```
-
 - client_id: reports-frontend
 
-1. Frontend → /api/login → Auth Service
-2. Auth Service генерирует PKCE → возвращает auth_url
-3. Frontend редиректит на Keycloak (auth_url)
-4. Пользователь логинится в Keycloak
-5. Keycloak редиректит на callback URL с code
-6. Auth Service обменивает code + code_verifier на токены
-7. Создается сессия, возвращается cookie
+Для следующих заданий был разработан отдельный компонент, т.к. использовалась другая интеграция.
 
-Task OTP
-1. Required action: Configure OTP
-requiredActions (new):
-CONFIGURE_TOTP – enabled, defaultAction: true, priority 10
-Effect: every user (new and existing at next login) must complete “Configure OTP” and set up TOTP (e.g. Google Authenticator or FreeOTP).
+Логика:
+1. Отправляем SHA256(code_verifier) на /auth
+![Отправляем SHA256(code_verifier) на /auth](Task1-screenshots/1-pkce-front.png)
 
-2. Browser flow with mandatory OTP
-browserFlow: "browser" (explicit browser flow).
-authenticationFlows (new):
-Top-level flow browser: Cookie (ALTERNATIVE), SPNEGO (DISABLED), Identity Provider Redirector (ALTERNATIVE), subflow forms (ALTERNATIVE).
-Subflow forms: Username Password Form (REQUIRED) → OTP Form (REQUIRED).
-So after username/password, the user must always enter a one-time password from Google Authenticator or FreeOTP (TOTP).
+2. Запрашиваем токен с указанием code_verifier
+![Запрашиваем токен](Task1-screenshots/2-pkce-front.png)
 
-Flow in practice
-User opens login → username/password.
-If OTP is not configured → Keycloak shows “Configure OTP” (scan QR with Google Authenticator/FreeOTP, enter code).
-On every later login → after password, Keycloak shows OTP form; user enters the 6-digit code from the app.
+### Задача 3. Обеспечьте безопасное получение и хранение access-и refresh-токенов.
+
+Разработан **Auth-Service**: не отдаёт клиенту access/refresh токены напрямую, а выдаёт только **session_id** в cookie и сам обменивает code на токены, хранит refresh token и при необходимости обновляет access token.
+
+Подробнее описано в [README.md](bionicpro-auth/README.md) auth-service
+
+---
+### Задача 4. Добавьте LDAP для возможности получения данных о пользователях представительства BionicPRO в другой стране.
+
+Keycloak настроен на **User Federation** с LDAP (OpenLDAP в docker-compose). Пользователи и роли задаются в LDAP; Keycloak синхронизирует их в realm.
+
+### Пользователи в LDAP (config.ldif)
+
+Данные заданы в `ldap/config.ldif`:
+
+| Логин (uid)    | Пароль   | Email            | Описание     |
+|----------------|----------|------------------|--------------|
+| **john.doe**   | password | john@example.com | John Doe     |
+| **jane.smith** | password | jane@example.com | Jane Smith   |
+| **alex**       | password | alex@example.com | Alex Johnson |
+
+---
+
+## Задача 5. Настройте MFA.
+
+Включена двухфакторная аутентификация через **TOTP** (одноразовые коды из приложения типа Google Authenticator или FreeOTP).
+
+### Скриншоты заданий 3-5
+
+1. Авторизация под LDAP пользвоателем:
+![Авторизация под LDAP пользвоателем](Task1-screenshots/1-ldap-user.png)
+
+2. Ввод OTP:
+![Ввод OTP](Task1-screenshots/2-ldap-user-otp.png)
+
+3. Принятие согласия:
+![Принятие согласия](Task1-screenshots/3-ldap-user-agreement.png)
+
+4. Пользователь аутентифицирован (видим user_id, username)
+![Пользователь аутентифицирован](Task1-screenshots/4-ldap-user-authed.png)
+
+---
+
+## Задача 6. Добавьте OAuth 2.0 от Яндекс ID.
+
+В Keycloak настроен внешний IdP **Yandex ID** (OAuth2/OIDC): пользователи могут входить через аккаунт Яндекса.
+
+### Что сделано в realm
+
+- В **Identity providers** добавлен провайдер с alias **yandex** (тип OpenID Connect):
+  - **Authorization URL**: `https://oauth.yandex.ru/authorize`
+  - **Token URL**: `https://oauth.yandex.ru/token`
+  - **User Info URL**: `https://login.yandex.ru/info`
+- **Identity Provider Mappers** переносят данные из Yandex в атрибуты пользователя Keycloak: `id` → `yandex_id`, `login` → username, `default_email` → email, имя/фамилия и т.д.
+- На странице входа Keycloak отображается кнопка входа через Yandex; после авторизации в Яндексе Keycloak получает код, обменивает его на токены и запрашивает профиль по User Info URL.
+
+Скриншоты полного пути на примере Yandex SSO:
+1. Долго не заходили, поэтому получаем 401 на /me
+![401 me](Task1-screenshots/full-path-1.png)
+
+2. Это заставляет сделать login через auth-service, который редиректит на Кейклок, потому что сесия не действительна уже
+![login redirect to keycloak](Task1-screenshots/full-path-2.png)
+
+3. Завершение аутентификации (пользователь уже аутентифицирован в яндексе)
+- Видим переход на авторизационные эндпоинты Keycloak с возвратом на  /callback auth-service (через nginx front proxy)
+- /callback завершает аутентификацию, создает сессию и редиректит на интерфейс
+- видим данные пользователя из yandex
+![Завершение аутентификации](Task1-screenshots/full-path-3.png)
+
+4. Запрашиваем данные по /me и видим ротацию сессии
+![Ротация](Task1-screenshots/full-path-4.png)
+
+5. Проверим DB auth-service (схема auth)
+![DB](Task1-screenshots/2-yandex-db.png)
+
+
