@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
@@ -29,11 +30,27 @@ func main() {
 	}
 	defer chService.Close()
 
-	// 3. Инициализируем auth client
+	// 3. S3/MinIO client for report files
+	s3Svc, err := service.NewS3Service(service.S3Config{
+		Endpoint:       cfg.S3.Endpoint,
+		Bucket:         cfg.S3.Bucket,
+		AccessKey:      cfg.S3.AccessKey,
+		SecretKey:      cfg.S3.SecretKey,
+		CDNBaseURL:     cfg.S3.CDNBaseURL,
+		ReportLinkSalt: cfg.S3.ReportLinkSalt,
+	})
+	if err != nil {
+		log.Fatal("Failed to connect to S3/MinIO:", err)
+	}
+	if err := s3Svc.EnsureBucket(context.Background()); err != nil {
+		log.Printf("Warning: could not ensure S3 bucket %q: %v", cfg.S3.Bucket, err)
+	}
+
+	// 4. Инициализируем auth client
 	authClient := middleware.NewAuthClient(cfg.Auth.ServiceURL)
 
-	// 4. Инициализируем хендлеры
-	reportHandler := handler.NewReportHandler(chService)
+	// 5. Инициализируем хендлеры
+	reportHandler := handler.NewReportHandler(chService, s3Svc)
 
 	// 5. Настраиваем роутер
 	router := mux.NewRouter()
@@ -49,7 +66,7 @@ func main() {
 	protected.Use(authClient.Middleware)
 
 	protected.HandleFunc("/reports", reportHandler.GetReports).Methods("GET")
-	// protected.HandleFunc("/reports/{id}", reportHandler.GetReportByID).Methods("GET")
+	protected.HandleFunc("/reports/file", reportHandler.GetReportFile).Methods("GET")
 
 	// 6. Настраиваем и запускаем сервер
 	server := &http.Server{

@@ -11,6 +11,16 @@ type Config struct {
 	Server     ServerConfig
 	Auth       AuthConfig
 	ClickHouse ClickHouseConfig
+	S3         S3Config
+}
+
+type S3Config struct {
+	Endpoint     string // MinIO endpoint, e.g. minio:9000
+	Bucket       string
+	AccessKey    string
+	SecretKey    string
+	CDNBaseURL   string // e.g. http://nginx-minio-cdn (or http://localhost:8083 from host)
+	ReportLinkSalt string
 }
 
 type ServerConfig struct {
@@ -53,6 +63,14 @@ func Load() (*Config, error) {
 			User:         getEnv("CLICKHOUSE_USER", "user"),
 			Password:     getEnv("CLICKHOUSE_PASSWORD", "password"),
 			QueryTimeout: 30 * time.Second,
+		},
+		S3: S3Config{
+			Endpoint:       getEnv("S3_ENDPOINT", "minio:9000"),
+			Bucket:         getEnv("S3_REPORTS_BUCKET", "reports"),
+			AccessKey:      getEnv("S3_ACCESS_KEY", "admin"),
+			SecretKey:      getEnv("S3_SECRET_KEY", "admin"),
+			CDNBaseURL:     getEnv("REPORT_CDN_BASE_URL", "http://localhost:8083"),
+			ReportLinkSalt: getEnv("REPORT_LINK_SALT", "change-me-in-production"),
 		},
 	}, nil
 }
