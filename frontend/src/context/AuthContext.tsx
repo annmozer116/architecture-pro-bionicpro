@@ -6,6 +6,7 @@ const AUTH_API_BASE = process.env.REACT_APP_AUTH_API_URL || 'http://localhost:30
 export interface User {
   user_id: string;
   username: string;
+  email: string;
 }
 
 interface AuthState {
@@ -33,7 +34,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.ok) {
         const data = await res.json();
-        setUser({ user_id: data.user_id, username: data.username });
+        setUser({ user_id: data.user_id, username: data.username, email: data.email || '' });
       } else {
         setUser(null);
         // Redirect to login on 401 or when status is opaque (0) due to CORS

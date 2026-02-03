@@ -151,67 +151,63 @@ def merge_and_load(**context):
             
             # Добавляем пустые колонки телеметрии
             telemetry_cols = [
-                'temperature_avg', 'temperature_min', 'temperature_max', 'temperature_count',
-                'pressure_avg', 'pressure_min', 'pressure_max', 'pressure_count',
-                'battery_avg', 'battery_min', 'battery_max', 'battery_count',
-                'total_events', 'first_event_time', 'last_event_time'
+                'total_events', 'avg_response_time_ms', 'avg_signal_quality', 'avg_battery_level',
+                'success_rate', 'grab_count', 'release_count', 'point_count',
+                'slow_responses_count', 'failed_actions_count', 'low_battery_events'
             ]
-            
             for col in telemetry_cols:
-                merged_df[col] = None
-            
+                merged_df[col] = 0
             merged_df['event_date'] = execution_date
         else:
-            # Объединяем по prosthesis_id
-            merged_df = pd.merge(
-                crm_df,
-                telemetry_df,
-                on='prosthesis_id',
-                how='left'
-            )
+            if telemetry_df.empty:
+                merged_df = crm_df.copy()
+                for col in ['total_events', 'avg_response_time_ms', 'avg_signal_quality', 'avg_battery_level',
+                            'success_rate', 'grab_count', 'release_count', 'point_count',
+                            'slow_responses_count', 'failed_actions_count', 'low_battery_events']:
+                    merged_df[col] = 0
+                merged_df['event_date'] = execution_date
+            else:
+                # Приводим prosthesis_id к одному типу для джойна (CRM — integer, telemetry может быть UUID)
+                if 'prosthesis_id' in telemetry_df.columns and telemetry_df['prosthesis_id'].dtype == object:
+                    telemetry_df['prosthesis_id'] = pd.to_numeric(telemetry_df['prosthesis_id'].astype(str).str.replace('-', '', regex=False), errors='coerce')
+                    telemetry_df = telemetry_df.dropna(subset=['prosthesis_id'])
+                    telemetry_df['prosthesis_id'] = telemetry_df['prosthesis_id'].astype(int)
+                merged_df = pd.merge(
+                    crm_df,
+                    telemetry_df,
+                    on='prosthesis_id',
+                    how='left',
+                    suffixes=('', '_tel')
+                )
+                merged_df = merged_df[[c for c in merged_df.columns if not c.endswith('_tel')]]
         
-        # Вычисляем дополнительные поля
-        logger.info("Вычисляем дополнительные поля...")
+        # Заполняем пропуски телеметрии нулями
+        int_cols = ['total_events', 'success_rate', 'grab_count', 'release_count', 'point_count',
+                    'slow_responses_count', 'failed_actions_count', 'low_battery_events']
+        float_cols = ['avg_response_time_ms', 'avg_signal_quality', 'avg_battery_level']
+        for col in int_cols:
+            if col in merged_df.columns:
+                merged_df[col] = merged_df[col].fillna(0).astype(int)
+        for col in float_cols:
+            if col in merged_df.columns:
+                merged_df[col] = merged_df[col].fillna(0.0).astype(float)
         
-        # Active hours (разница между first и last event в часах)
-        if 'first_event_time' in merged_df.columns and 'last_event_time' in merged_df.columns:
-            merged_df['first_event_time'] = pd.to_datetime(merged_df['first_event_time'])
-            merged_df['last_event_time'] = pd.to_datetime(merged_df['last_event_time'])
-            merged_df['active_hours'] = (
-                (merged_df['last_event_time'] - merged_df['first_event_time']).dt.total_seconds() / 3600
-            ).fillna(0)
-        else:
-            merged_df['active_hours'] = 0
-        
-        # Флаг активности
-        merged_df['is_active'] = merged_df['total_events'].apply(
-            lambda x: 1 if x and x > 0 else 0
-        ).fillna(0).astype(int)
-        
-        # Добавляем системные поля
         merged_df['etl_batch_id'] = run_id
         merged_df['etl_processed_at'] = dt.now()
-        
-        # Если event_date нет, используем extraction_date или execution_date
+        exec_dt = pd.to_datetime(execution_date).date() if isinstance(execution_date, str) else execution_date
         if 'event_date' not in merged_df.columns:
-            merged_df['event_date'] = merged_df.get('extraction_date', execution_date)
+            merged_df['event_date'] = merged_df.get('extraction_date', exec_dt)
+        else:
+            merged_df['event_date'] = merged_df['event_date'].fillna(exec_dt)
         
-        # # Преобразуем даты в строки для ClickHouse
-        date_columns = ['event_date', 'registration_date', 'installation_date', 'warranty_until', 'extraction_date']
+        date_columns = ['event_date', 'installation_date', 'last_calibration_date', 'extraction_date']
         for col in date_columns:
             if col in merged_df.columns:
-                merged_df[col] = merged_df[col].fillna(pd.Timestamp('1970-01-01').date())        
-        
-        datetime_columns = ['first_event_time', 'last_event_time']
-        for col in datetime_columns:
-            if col in merged_df.columns:
-                merged_df[col] = merged_df[col].fillna(pd.Timestamp('1970-01-01')) 
+                merged_df[col] = pd.to_datetime(merged_df[col], errors='coerce').fillna(pd.Timestamp('1970-01-01')).dt.date
         
         logger.info(f"✅ Объединено {len(merged_df)} записей")
         logger.info(f"Колонки: {list(merged_df.columns)}")
         
-        # Загружаем в ClickHouse
-        logger.info("Подключаемся к ClickHouse для загрузки...")
         client = clickhouse_connect.get_client(
             host='clickhouse', 
             port=8123, 
@@ -219,17 +215,14 @@ def merge_and_load(**context):
             password='admin',
             database='analytics')
         
-        # Определяем порядок колонок для ClickHouse
+        # Колонки витрины customer_telemetry_mart (новая схема)
         clickhouse_columns = [
-            'event_date', 'customer_id', 'customer_name', 'customer_email', 
-            'customer_phone', 'registration_date', 'prosthesis_id', 
-            'prosthesis_model', 'serial_number', 'installation_date', 
-            'warranty_until', 'temperature_avg', 'temperature_min', 
-            'temperature_max', 'temperature_count', 'pressure_avg', 
-            'pressure_min', 'pressure_max', 'pressure_count', 'battery_avg', 
-            'battery_min', 'battery_max', 'battery_count', 'total_events', 
-            'first_event_time', 'last_event_time', 'active_hours', 
-            'is_active', 'etl_processed_at', 'etl_batch_id'
+            'event_date', 'customer_id', 'customer_name', 'customer_email',
+            'prosthesis_id', 'prosthesis_model', 'installation_date', 'last_calibration_date',
+            'total_events', 'avg_response_time_ms', 'avg_signal_quality', 'avg_battery_level',
+            'success_rate', 'grab_count', 'release_count', 'point_count',
+            'slow_responses_count', 'failed_actions_count', 'low_battery_events',
+            'etl_processed_at', 'etl_batch_id'
         ]
         
         # Оставляем только нужные колонки
@@ -315,8 +308,8 @@ def validate_data(**context):
             ("Среднее количество событий на протез", 
              "SELECT avg(total_events) as avg_events FROM customer_telemetry_mart"),
             
-            ("Активных протезов (is_active=1)", 
-             "SELECT count() as cnt FROM customer_telemetry_mart WHERE is_active = 1"),
+            ("Протезов с событиями (total_events > 0)", 
+             "SELECT count() as cnt FROM customer_telemetry_mart WHERE total_events > 0"),
         ]
         
         logger.info("🔍 Проверка качества данных:")

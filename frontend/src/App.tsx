@@ -1,9 +1,8 @@
 import React from 'react';
 import { ReactKeycloakProvider } from '@react-keycloak/web';
 import Keycloak, { KeycloakConfig } from 'keycloak-js';
-import ReportPage from './components/ReportPage';
 import { AuthProvider } from './context/AuthContext';
-import NewReportPage from './components/NewReportPage';
+import ReportPage from './components/NewReportPage';
 
 const keycloakConfig: KeycloakConfig = {
   url: process.env.REACT_APP_KEYCLOAK_URL,
@@ -28,7 +27,7 @@ const App: React.FC = () => {
     // </ReactKeycloakProvider >
     <AuthProvider>
       <div className="App">
-        <NewReportPage
+        <ReportPage
         />
       </div>
     </AuthProvider>

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"net/http"
 	"os"
@@ -13,8 +14,10 @@ import (
 	"github.com/annamozer/architecture-bionicpro/bionicpro-auth/internal/config"
 	"github.com/annamozer/architecture-bionicpro/bionicpro-auth/internal/crypto"
 	"github.com/annamozer/architecture-bionicpro/bionicpro-auth/internal/keycloak"
+	"github.com/annamozer/architecture-bionicpro/bionicpro-auth/internal/profile"
 	"github.com/annamozer/architecture-bionicpro/bionicpro-auth/internal/session"
 	"github.com/gorilla/mux"
+	_ "github.com/lib/pq"
 )
 
 func main() {
@@ -34,10 +37,24 @@ func main() {
 	sessionMaxTTL := time.Duration(cfg.Session.MaxAge) * time.Second
 	sessionStore = session.NewInMemoryStore(enc, sessionMaxTTL, cfg.Session.IdleTimeout)
 
+	var profileStore profile.Store = profile.NoopStore{}
+	if dsn := os.Getenv("PROFILE_DSN"); dsn != "" {
+		db, err := sql.Open("postgres", dsn)
+		if err != nil {
+			log.Fatalf("profile DB open: %v", err)
+		}
+		if err := db.Ping(); err != nil {
+			log.Fatalf("profile DB ping: %v", err)
+		}
+		profileStore = profile.NewPostgresStore(db)
+		log.Printf("Profile store: postgres (auth.user_profiles)")
+	}
+
 	// Создаем auth сервис (redirectURI = URL браузера для callback, напр. через nginx localhost:3000)
 	authService := auth.NewService(
 		kcClient,
 		sessionStore,
+		profileStore,
 		cfg.Session.CookieName,
 		cfg.Session.CookieDomain,
 		cfg.Session.Secure,
@@ -89,11 +106,6 @@ func main() {
 		WriteTimeout: cfg.Server.WriteTimeout * time.Second,
 	}
 	log.Printf("Server starting on port %s", cfg.Server.Port)
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal("Server failed:", err)
-	}
-
-	// Graceful shutdown
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)

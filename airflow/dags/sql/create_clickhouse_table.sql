@@ -7,33 +7,24 @@ CREATE TABLE IF NOT EXISTS customer_telemetry_mart
     customer_id UInt32,
     customer_name String,
     customer_email String,
-    customer_phone String,
-    registration_date Date,
     -- Данные протеза
     prosthesis_id UInt32,
     prosthesis_model String,
-    serial_number String,
     installation_date Date,
-    warranty_until Date,
+    last_calibration_date Date,
     -- Агрегированная телеметрия
-    temperature_avg Float32,
-    temperature_min Float32,
-    temperature_max Float32,
-    temperature_count UInt32,
-    pressure_avg Float32,
-    pressure_min Float32,
-    pressure_max Float32,
-    pressure_count UInt32,
-    battery_avg Float32,
-    battery_min Float32,
-    battery_max Float32,
-    battery_count UInt32,
     total_events UInt32,
-    first_event_time DateTime,
-    last_event_time DateTime,
-    -- Вычисляемые поля
-    active_hours Float32,
-    is_active UInt8,
+    avg_response_time_ms Float32,
+    avg_signal_quality Float32,
+    avg_battery_level Float32,
+    success_rate UInt32, -- количество успешных действий
+    grab_count UInt32,
+    release_count UInt32,
+    point_count UInt32,
+    slow_responses_count UInt32, -- отклик >100ms
+    failed_actions_count UInt32,  -- action_completed = false
+    low_battery_events UInt32, -- battery_level < 20%
+
     -- Технические поля ETL
     etl_processed_at DateTime DEFAULT now(),
     etl_batch_id String,

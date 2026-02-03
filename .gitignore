@@ -6,3 +6,6 @@
 # Local environment files (do not commit secrets)
 .env
 .env.*
+pgadmin-data/
+postgres-main/data/
+airflow/dags/__pycache__

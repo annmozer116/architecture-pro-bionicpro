@@ -24,14 +24,26 @@ func NewHandler(service *Service) *Handler {
 	}
 }
 
+// sessionIDPrefix returns first 8 chars for debug logs (avoid logging full secret).
+func sessionIDPrefix(s string) string {
+	if len(s) <= 8 {
+		return "***"
+	}
+	return s[:8] + "..."
+}
+
 // ValidateSessionHandler - основной эндпоинт для бизнес-сервисов
 func (h *Handler) ValidateSession(w http.ResponseWriter, r *http.Request) {
+	log.Printf("[auth validate] request from %s", r.RemoteAddr)
+
 	// 1. Получаем session_id из Cookie или Authorization header
 	sessionID := extractSessionID(r)
 	if sessionID == "" {
+		log.Printf("[auth validate] no session_id in cookie or Authorization")
 		http.Error(w, "session id required", http.StatusUnauthorized)
 		return
 	}
+	log.Printf("[auth validate] session_id=%s validating", sessionIDPrefix(sessionID))
 
 	// 2. Валидируем и ротируем если нужно
 	session, newCookie, err := h.service.ValidateSession(
@@ -41,18 +53,24 @@ func (h *Handler) ValidateSession(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if errors.Is(err, ErrSessionExpired) {
+			log.Printf("[auth validate] session expired session_id=%s", sessionIDPrefix(sessionID))
 			http.Error(w, "session expired", http.StatusUnauthorized)
 		} else {
+			log.Printf("[auth validate] validation failed session_id=%s err=%v", sessionIDPrefix(sessionID), err)
 			http.Error(w, "validation failed", http.StatusInternalServerError)
 		}
 		return
 	}
+
+	log.Printf("[auth validate] valid user_id=%s username=%s email=%s rotated=%v",
+		session.UserID, session.Username, session.Email, newCookie != nil)
 
 	// 3. Готовим response с user context
 	response := map[string]interface{}{
 		"valid":      true,
 		"user_id":    session.UserID,
 		"username":   session.Username,
+		"email":      session.Email,
 		"session_id": session.ID,
 		// "roles":      h.extractRoles(session.AccessToken), // Из токена или Keycloak
 		"metadata": map[string]interface{}{
@@ -222,6 +240,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	response := map[string]interface{}{
 		"user_id":  session.UserID,
 		"username": session.Username,
+		"email":    session.Email,
 	}
 	if newCookie != nil {
 		http.SetCookie(w, newCookie)

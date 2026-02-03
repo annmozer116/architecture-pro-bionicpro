@@ -21,6 +21,7 @@ type Session struct {
 	RefreshToken          string    `json:"refresh_token"`
 	UserID                string    `json:"user_id"`
 	Username              string    `json:"username"`
+	Email                 string    `json:"email"` // for report-service: filter mart by customer_email
 	CreatedAt             time.Time `json:"created_at"`
 	LastActivity          time.Time `json:"last_activity"`
 	AccessTokenExpiresAt  time.Time `json:"access_token_expires_at"`
@@ -35,7 +36,7 @@ type State struct {
 }
 
 type Store interface {
-	Create(ctx context.Context, accessToken, refreshToken, userID, username string, expiresIn int) (*Session, error)
+	Create(ctx context.Context, accessToken, refreshToken, userID, username, email string, expiresIn int) (*Session, error)
 	Get(ctx context.Context, sessionID string, decrypt bool) (*Session, error)
 	UpdateTokens(ctx context.Context, sessionID, accessToken, refreshToken string, expiresIn int) error
 	Delete(ctx context.Context, sessionID string) error
@@ -126,7 +127,7 @@ func jwtExp(token string) time.Time {
 	return time.Unix(int64(claims.Exp), 0)
 }
 
-func (s *InMemoryStore) Create(ctx context.Context, accessToken, refreshToken, userID, username string, expiresIn int) (*Session, error) {
+func (s *InMemoryStore) Create(ctx context.Context, accessToken, refreshToken, userID, username, email string, expiresIn int) (*Session, error) {
 	sessionId, err := generateSessionID()
 	if err != nil {
 		return nil, err
@@ -160,6 +161,7 @@ func (s *InMemoryStore) Create(ctx context.Context, accessToken, refreshToken, u
 		RefreshToken:          encryptedRT,
 		UserID:                userID,
 		Username:              username,
+		Email:                 email,
 		CreatedAt:             now,
 		LastActivity:          now,
 		AccessTokenExpiresAt:  accessTokenExpiresAt,
@@ -198,6 +200,7 @@ func (s *InMemoryStore) Get(ctx context.Context, sessionID string, decrypt bool)
 		AccessToken:           session.AccessToken,
 		UserID:                session.UserID,
 		Username:              session.Username,
+		Email:                 session.Email,
 		CreatedAt:             session.CreatedAt,
 		LastActivity:          session.LastActivity,
 		AccessTokenExpiresAt:  session.AccessTokenExpiresAt,
@@ -297,6 +300,7 @@ func (s *InMemoryStore) Rotate(ctx context.Context, oldSessionID string) (*Sessi
 		RefreshToken:          oldSession.RefreshToken,
 		UserID:                oldSession.UserID,
 		Username:              oldSession.Username,
+		Email:                 oldSession.Email,
 		CreatedAt:             now,
 		LastActivity:          now,
 		AccessTokenExpiresAt:  oldSession.AccessTokenExpiresAt,

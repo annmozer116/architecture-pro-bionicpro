@@ -28,10 +28,110 @@ type TokenResponse struct {
 }
 
 type UserInfo struct {
-	Sub               string `json:"sub"`
-	Email             string `json:"email"`
-	Name              string `json:"name"`
-	PreferredUsername string `json:"preferred_username"`
+	Sub               string            `json:"sub"`
+	Email             string            `json:"email"`
+	Name              string            `json:"name"`
+	PreferredUsername string            `json:"preferred_username"`
+	GivenName         string            `json:"given_name"`
+	FamilyName        string            `json:"family_name"`
+	Attributes        map[string]string `json:"-"` // IdP attributes (e.g. yandex_id), populated from userinfo
+}
+
+var standardUserInfoKeys = map[string]bool{
+	"sub": true, "email": true, "name": true, "preferred_username": true,
+	"given_name": true, "family_name": true,
+}
+
+// userInfoFromMap builds UserInfo from Keycloak userinfo JSON (map). Custom IdP attributes
+// (e.g. yandex_id from Identity Provider mappers) are put into Attributes; Keycloak often
+// returns them as arrays, so we take the first element.
+func userInfoFromMap(raw map[string]interface{}) UserInfo {
+	u := UserInfo{}
+	if v := raw["sub"]; v != nil {
+		u.Sub, _ = v.(string)
+	}
+	if v := raw["email"]; v != nil {
+		u.Email = attrValueToString(v)
+	}
+	if u.Email == "" && raw["mail"] != nil {
+		u.Email = attrValueToString(raw["mail"])
+	}
+	if v := raw["name"]; v != nil {
+		u.Name, _ = v.(string)
+	}
+	if v := raw["preferred_username"]; v != nil {
+		u.PreferredUsername, _ = v.(string)
+	}
+	if v := raw["given_name"]; v != nil {
+		u.GivenName, _ = v.(string)
+	}
+	if v := raw["family_name"]; v != nil {
+		u.FamilyName, _ = v.(string)
+	}
+	u.Attributes = make(map[string]string)
+	for k, val := range raw {
+		if standardUserInfoKeys[k] || val == nil {
+			continue
+		}
+		if k == "attributes" {
+			if m, ok := val.(map[string]interface{}); ok {
+				for ak, av := range m {
+					if s := attrValueToString(av); s != "" {
+						u.Attributes[ak] = s
+					}
+				}
+			}
+			continue
+		}
+		if s := attrValueToString(val); s != "" {
+			u.Attributes[k] = s
+		}
+	}
+	return u
+}
+
+func attrValueToString(val interface{}) string {
+	switch v := val.(type) {
+	case string:
+		return v
+	case []interface{}:
+		if len(v) > 0 && v[0] != nil {
+			return attrValueToString(v[0])
+		}
+		return ""
+	case float64:
+		return fmt.Sprintf("%.0f", v)
+	default:
+		return fmt.Sprint(val)
+	}
+}
+
+// EmailFromToken decodes the JWT access token payload (no verify) and returns
+// the email claim ("email" or "mail"). Used as fallback when session has no email stored.
+func EmailFromToken(accessToken string) string {
+	parts := strings.SplitN(accessToken, ".", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims map[string]interface{}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	if v := claims["email"]; v != nil {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	if v := claims["mail"]; v != nil {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // client is a minimal Keycloak HTTP client used by the HTTP handlers.
@@ -228,10 +328,18 @@ func (c *Client) GetUserInfo(ctx context.Context, accessToken string) (UserInfo,
 		return UserInfo{}, fmt.Errorf("user info failed: error %d: %s", resp.StatusCode, string(body))
 	}
 
-	var userInfo UserInfo
-	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return UserInfo{}, fmt.Errorf("user info read body failed: %w", err)
+	}
+
+	var raw map[string]interface{}
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return UserInfo{}, fmt.Errorf("user info decode failed: %w", err)
 	}
+	userInfo := userInfoFromMap(raw)
+	log.Printf("GetUserInfo response: sub=%s preferred_username=%s email=%s given_name=%s family_name=%s attributes=%v",
+		userInfo.Sub, userInfo.PreferredUsername, userInfo.Email, userInfo.GivenName, userInfo.FamilyName, userInfo.Attributes)
 	return userInfo, nil
 }
 
