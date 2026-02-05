@@ -74,11 +74,21 @@ services:
     image: postgres:14-alpine
     container_name: postgres_main
     restart: unless-stopped
+    mem_limit: 1g  # Ограничение памяти
+    cpus: 1.0      # Ограничение CPU
     environment:
       POSTGRES_DB: postgres
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=4"
+      - "-c"
+      - "max_wal_senders=4"
     volumes:
       - ./postgres-main/data:/var/lib/postgresql/data
       - ./postgres-main/init-scripts:/docker-entrypoint-initdb.d
@@ -95,6 +105,8 @@ services:
     image: dpage/pgadmin4:latest
     container_name: pgadmin
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@admin.ru
       PGADMIN_DEFAULT_PASSWORD: admin
@@ -104,6 +116,103 @@ services:
       - ./pgadmin-data:/var/lib/pgadmin
     depends_on:
       - postgres-main
+    networks:
+      - app-network
+
+  # ========== Kafka (KRaft, no Zookeeper) + Debezium (CDC: postgres-main → Kafka topics) ==========
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:29092,PLAINTEXT_HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    networks:
+      - app-network
+
+  # Kafka Connect with Debezium: captures CRM + telemetry changes from postgres-main, sends to Kafka topics
+  kafka-connect:
+    image: debezium/connect:2.4
+    container_name: kafka-connect
+    depends_on:
+      kafka:
+        condition: service_started
+      postgres-main:
+        condition: service_healthy
+    ports:
+      - "8087:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      GROUP_ID: 1
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+    networks:
+      - app-network
+
+  # Registers Debezium PostgreSQL connector (CRM + telemetry → Kafka topics)
+  kafka-connect-init:
+    image: curlimages/curl:latest
+    container_name: kafka-connect-init
+    depends_on:
+      kafka-connect:
+        condition: service_started
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      KAFKA_CONNECT_URL: http://kafka-connect:8083
+    volumes:
+      - ./kafka:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/register-debezium-connector.sh"]
+    networks:
+      - app-network
+
+  # AKHQ: web UI to browse Kafka topics and view events
+  akhq:
+    image: tchiotludo/akhq:latest
+    container_name: akhq
+    depends_on:
+      kafka:
+        condition: service_started
+    ports:
+      - "8088:8080"
+    environment:
+      AKHQ_CONFIGURATION: |
+        akhq:
+          connections:
+            docker-kafka:
+              properties:
+                bootstrap.servers: "kafka:29092"
+              connect:
+                - name: kafka-connect
+                  url: "http://kafka-connect:8083"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
     networks:
       - app-network
 
@@ -122,6 +231,7 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - clickhouse_data:/var/lib/clickhouse
+      # - ./clickhouse/config.d:/etc/clickhouse-server/config.d:ro
     networks:
       - app-network
     healthcheck:
@@ -133,6 +243,26 @@ services:
       nofile:
         soft: 262144
         hard: 262144
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # ClickHouse init: Kafka CDC tables + view customer_telemetry_mart_kafka (same structure as datamart)
+  clickhouse-init:
+    image: clickhouse/clickhouse-server:23.3-alpine
+    container_name: clickhouse-init
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./clickhouse/init:/scripts:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "clickhouse-client --host clickhouse --user \"$${CLICKHOUSE_USER}\" --password \"$${CLICKHOUSE_PASSWORD}\" --multiquery < /scripts/01_kafka_cdc.sql && echo Init OK"
+    networks:
+      - app-network
 
   # ClickHouse UI (опционально, для удобства)
   clickhouse-ui:
@@ -148,6 +278,11 @@ services:
       CH_PASSWORD: admin
     depends_on:
       - clickhouse
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
     networks:
       - app-network
   
@@ -201,7 +336,7 @@ services:
       - AUTH_SERVICE_URL=http://auth-service:8081
       - CLICKHOUSE_DSN=clickhouse:9000
       - CLICKHOUSE_DATABASE=analytics
-      - CLICKHOUSE_TABLE=customer_telemetry_mart
+      - CLICKHOUSE_TABLE=customer_telemetry_mart_kafka
       - CLICKHOUSE_USER=${CLICKHOUSE_USER}
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
       # S3/MinIO for report files (GET /api/reports/file) — use app user from minio-init
