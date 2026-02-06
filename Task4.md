@@ -35,7 +35,6 @@ max_wal_senders=4
 
 ### Таблицы в ClickHouse
 
-- Для чтения из Kafka с начала топика используется конфиг `./clickhouse/config.d` (опция `auto_offset_reset=earliest` при необходимости задаётся там; при проблемах со стартом контейнера монтирование можно отключить и использовать скрипт сброса offset).
 - **Kafka engine** — чтение из топиков:
   - `analytics.kafka_crm_customers`
   - `analytics.kafka_crm_prostheses`
