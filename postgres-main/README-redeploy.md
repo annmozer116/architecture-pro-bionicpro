@@ -1,35 +1,35 @@
-# Redeploy Postgres with fresh init scripts
+# Переразвёртывание Postgres с повторным выполнением init-скриптов
 
-Postgres runs scripts in `init-scripts/` **only on first startup** when the data directory is empty. To apply new init scripts and remove old schemas/data:
+Скрипты из каталога `init-scripts/` выполняются **только при первом запуске** Postgres, когда каталог данных пустой. Чтобы применить обновлённые init-скрипты и заново создать схемы и данные:
 
-## Option 1: Full reset (recommended)
+## Вариант 1: Полный сброс (рекомендуется)
 
 ```bash
-# From project root (where docker-compose.yaml is)
+# Из корня проекта (где лежит docker-compose.yaml)
 
-# 1. Stop Postgres
+# 1. Остановить Postgres
 docker compose stop postgres-main
 
-# 2. Remove the container (optional, ensures clean start)
+# 2. Удалить контейнер (по желанию, для чистого старта)
 docker compose rm -f postgres-main
 
-# 3. Delete the data directory so init scripts run again
+# 3. Удалить каталог данных — при следующем запуске выполнятся все init-скрипты
 rm -rf postgres-main/data
 
-# 4. Start Postgres again — it will see empty data and run all init-scripts in order
+# 4. Запустить Postgres снова
 docker compose up -d postgres-main
 ```
 
-Init scripts run in order: `01_init_schemas.sql` → `02_crm_schema.sql` → `03_telemetry_schema.sql` → `04_sample_data.sql` → `05_user_profiles.sql`.
+Скрипты выполняются по порядку: `01_init_schemas.sql` → `02_crm_schema.sql` → `03_telemetry_schema.sql` → `04_sample_data.sql` → `05_user_profiles.sql`.
 
-## Option 2: One-liner
+## Вариант 2: Одной командой
 
 ```bash
 docker compose stop postgres-main && rm -rf postgres-main/data && docker compose up -d postgres-main
 ```
 
-## Notes
+## Важно
 
-- **Data loss**: Everything in the `postgres` database (CRM, telemetry, user_profiles, etc.) will be recreated from init scripts.
-- **Other services**: If `auth-service` or others use this Postgres, they may need a restart after Postgres is up.
-- **pgAdmin**: Existing connections/servers in pgAdmin will still work; only the data is replaced.
+- **Потеря данных:** все данные в БД `postgres` (CRM, телеметрия, user_profiles и т.д.) будут пересозданы из init-скриптов.
+- **Остальные сервисы:** если `auth-service` или другие сервисы используют этот Postgres, после поднятия БД их может потребоваться перезапустить.
+- **pgAdmin:** существующие подключения и серверы в pgAdmin останутся рабочими; меняется только содержимое БД.

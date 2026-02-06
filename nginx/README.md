@@ -1,49 +1,47 @@
-# Nginx MinIO CDN reverse proxy
+# Nginx: обратный прокси и кэш для MinIO (CDN)
 
-Serves MinIO through Nginx with static file caching to emulate a CDN.
+Nginx отдаёт объекты из MinIO с кэшированием статики, имитируя CDN для отчётов.
 
-## Access Denied (403) when downloading
+## Ошибка «Access Denied» (403) при скачивании
 
-MinIO buckets are **private by default**. Requests through Nginx do not send credentials, so MinIO returns **Access Denied** unless the bucket allows anonymous read.
+По умолчанию bucket’ы MinIO **приватные**. Запросы через Nginx идут без учётных данных, поэтому MinIO возвращает **Access Denied**, если для bucket’а не разрешено публичное чтение.
 
-**Fix:** allow public read for the bucket used by the CDN.
+**Что сделать:** разрешить публичное чтение для bucket’а, с которого раздаётся CDN.
 
-### In MinIO Web Console (http://localhost:9001)
+### В веб-консоли MinIO (http://localhost:9001)
 
-1. Log in (admin / your MINIO_ROOT_PASSWORD).
-2. Open **Buckets** → select the bucket (e.g. `reports`).
-3. Go to **Access** or **Manage** → **Access Rules** / **Anonymous**.
-4. Either:
-   - Set **Access** to **public** (read-only), or  
-   - Add a **custom policy** that allows `s3:GetObject` for everyone.
+1. Войти (admin / ваш `MINIO_ROOT_PASSWORD`).
+2. **Buckets** → выбрать bucket (например, `reports`).
+3. **Access** или **Manage** → **Access Rules** / **Anonymous**.
+4. Либо выставить **Access** в **public** (только чтение), либо добавить **custom policy** с разрешением `s3:GetObject` для всех.
 
-### Optional: custom policy for bucket `reports`
+### Вариант: отдельная политика для bucket `reports`
 
-Use a policy that allows anonymous `GetObject` only for that bucket. Example is in `minio-bucket-public-read-policy.json` (replace `reports` with your bucket name if needed). In MinIO Console: Bucket → **Access** → **Add policy** / **Edit policy** and paste the JSON.
+Можно использовать политику, разрешающую анонимный `GetObject` только для этого bucket. Пример — в файле `minio-bucket-public-read-policy.json` (при необходимости замените имя bucket). В консоли MinIO: Bucket → **Access** → **Add policy** / **Edit policy** и вставьте JSON.
 
-After the bucket is public for read, `http://localhost:8083/reports/2-yandex-db.png` will work without login.
+После включения публичного чтения для bucket запросы вида `http://localhost:8083/reports/2-yandex-db.png` будут выполняться без авторизации.
 
-## Endpoints
+## Адреса
 
-| Use case | URL | Port |
-|----------|-----|------|
-| **CDN (cached)** | `http://localhost:8083` | 8083 |
-| MinIO API direct | `http://localhost:9002` | 9002 |
-| MinIO Console | `http://localhost:9001` | 9001 |
+| Назначение           | URL                      | Порт |
+|----------------------|--------------------------|------|
+| CDN (кэш)            | http://localhost:8083    | 8083 |
+| MinIO API напрямую   | http://localhost:9002    | 9002 |
+| MinIO Console        | http://localhost:9001    | 9001 |
 
-## Usage
+## Использование
 
-- **From host:** use `http://localhost:8083` for object GET/HEAD. Path-style: `http://localhost:8083/<bucket>/<key>`.
-- **From other containers:** use `http://nginx-minio-cdn` (port 80).
+- **С хоста:** для GET/HEAD по объектам использовать `http://localhost:8083`. Путь в формате: `http://localhost:8083/<bucket>/<key>`.
+- **Из других контейнеров:** использовать хост `http://nginx-minio-cdn` (порт 80).
 
-## Caching
+## Кэширование
 
-- GET and HEAD are cached by `$request_uri`.
-- 200/301/302/304 cached 1 day; 404 cached 1 minute.
-- Cache stored in volume `nginx_minio_cache` (max 2G, 7d inactive).
-- Response header `X-Cache-Status`: `HIT`, `MISS`, `EXPIRED`, etc.
+- Кэшируются запросы GET и HEAD по `$request_uri`.
+- Ответы 200/301/302/304 кэшируются на 1 день, 404 — на 1 минуту.
+- Кэш хранится в volume `nginx_minio_cache` (макс. 2G, неактивные данные 7 дней).
+- В заголовке ответа `X-Cache-Status`: `HIT`, `MISS`, `EXPIRED` и т.п.
 
-## Config
+## Конфигурация
 
-- `conf.d/minio-cdn.conf` — reverse proxy and cache config.
-- Mount `./nginx/conf.d` over `/etc/nginx/conf.d` so this is the only server.
+- `conf.d/minio-cdn.conf` — конфиг reverse proxy и кэша.
+- Каталог `./nginx/conf.d` монтируется в `/etc/nginx/conf.d`, в результате этот server блок используется как основной.
